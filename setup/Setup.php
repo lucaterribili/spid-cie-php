@@ -5,13 +5,14 @@ namespace SPID_PHP;
 use Composer\Script\Event;
 use SPID_PHP\Colors;
 use Symfony\Component\Filesystem\Filesystem;
+use Exception;
 
 // readline replacement
 if (!function_exists('readline')) {
-  function readline() {
+  function readline(): string
+  {
     $fp = fopen("php://stdin", "r");
-    $line = rtrim(fgets($fp, 1024));
-    return $line;
+      return rtrim(fgets($fp, 1024));
   }
 }
 
@@ -107,21 +108,8 @@ class Setup {
         }
 
         if (!isset($config['serviceName'])) {
-            do {                    
-                echo "Please insert name for service endpoint (" .
-                $colors->getColoredString($_serviceName, "green") . "): ";
-                $serviceName = readline();
-                if ($serviceName == null || $serviceName == "") {
-                    $serviceName = $_serviceName;
-                    break;
-                }
-                $is_valid = preg_match("/^\w{1}[-\w]*$/i", $serviceName);
-                if (!$is_valid)                                
-                    echo "Value '{$serviceName}' not allowed\n";
-
-            } while(!$is_valid);
+            $serviceName = self::getName($colors, $_serviceName);
             $config['serviceName'] = $serviceName;
-            
         }
 
         if (!isset($config['entityID'])) {
@@ -210,8 +198,8 @@ class Setup {
             echo "Is your Organization a Public Administration (" .
             $colors->getColoredString("Y", "green") . "): ";
             $config['spIsPublicAdministration'] = readline();
-            $config['spIsPublicAdministration'] = ($config['spIsPublicAdministration'] != null &&
-                    strtoupper($config['spIsPublicAdministration']) == "N") ? false : true;
+            $config['spIsPublicAdministration'] = !(($config['spIsPublicAdministration'] != null &&
+                strtoupper($config['spIsPublicAdministration']) == "N"));
         }
 
         switch ($config['spIsPublicAdministration']) {
@@ -443,16 +431,16 @@ class Setup {
             echo "Setup SPID ? (" .
             $colors->getColoredString("Y", "green") . "): ";
             $config['addSPID'] = readline();
-            $config['addSPID'] = ($config['addSPID'] != null &&
-                    strtoupper($config['addSPID']) == "N") ? false : true;
+            $config['addSPID'] = !(($config['addSPID'] != null &&
+                strtoupper($config['addSPID']) == "N"));
         }
         
         if (!isset($config['addCIE'])) {
             echo "Setup CIE ? (" .
             $colors->getColoredString("Y", "green") . "): ";
             $config['addCIE'] = readline();
-            $config['addCIE'] = ($config['addCIE'] != null &&
-                    strtoupper($config['addCIE']) == "N") ? false : true;
+            $config['addCIE'] = !(($config['addCIE'] != null &&
+                strtoupper($config['addCIE']) == "N"));
         }
         
 
@@ -829,157 +817,66 @@ class Setup {
 
         // create SPID certificates
         if($config['addSPID']) {
-		if (file_exists($config['installDir'] . "/cert/spid-sp.crt") && file_exists($config['installDir'] . "/cert/spid-sp.pem")) {
-		    echo $colors->getColoredString("\nSkipping SPID certificates generation", "white");
-		    $dest = $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert";
-		    $filesystem->mkdir($dest);
-		    $filesystem->mirror($config['installDir'] . "/cert", $dest);
-		} else {
-		    $filesystem->mkdir(
-		        $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert"
-		    );
-		    echo $colors->getColoredString("\nConfiguring OpenSSL... ", "white");
-		    if (!file_exists('spid-php-openssl.cnf')) {
-		        $openssl_config = fopen("spid-php-openssl.cnf", "w");
-		        fwrite($openssl_config, "oid_section = spid_oids\n");
+        if (file_exists($config['installDir'] . "/cert/spid-sp.crt") && file_exists($config['installDir'] . "/cert/spid-sp.pem")) {
+            echo $colors->getColoredString("\nSkipping SPID certificates generation", "white");
+            $dest = $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert";
+            $filesystem->mkdir($dest);
+            $filesystem->mirror($config['installDir'] . "/cert", $dest);
+        } else {
+            $filesystem->mkdir(
+                $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert"
+            );
+            echo $colors->getColoredString("\nConfiguring OpenSSL... ", "white");
+            SslCertificateManager::createSpidOpenSSLConfig($config, $colors);
+            echo $colors->getColoredString("OK\n", "green");
 
-		        fwrite($openssl_config, "\n[ req ]\n");
-		        fwrite($openssl_config, "default_bits = 3072\n");
-		        fwrite($openssl_config, "default_md = sha256\n");
-		        fwrite($openssl_config, "distinguished_name = dn\n");
-		        fwrite($openssl_config, "encrypt_key = no\n");
-		        fwrite($openssl_config, "prompt = no\n");
-		        fwrite($openssl_config, "req_extensions  = req_ext\n");
+            shell_exec(
+                    "openssl req -new -x509 -config spid-php-openssl.cnf -days 730 " .
+                    " -keyout " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/spid-sp.pem" .
+                    " -out " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/spid-sp.crt" .
+                    " -extensions req_ext "
+            );
 
-		        fwrite($openssl_config, "\n[ spid_oids ]\n");
-		        //fwrite($openssl_config, "organizationIdentifier=2.5.4.97\n");
-		        fwrite($openssl_config, "agidcert=1.3.76.16.6\n");
-						if($config['spIsPublicAdministration']) {
-							fwrite($openssl_config, "spid-publicsector-SP=1.3.76.16.4.2.1\n");
-						} else {
-							fwrite($openssl_config, "spid-privatesector-SP=1.3.76.16.4.3.1\n");
-						}
-		        fwrite($openssl_config, "uri=2.5.4.83\n");
-
-		        fwrite($openssl_config, "\n[ dn ]\n");
-		        fwrite($openssl_config, "organizationName=" . $config['spOrganizationName'] . "\n");
-		        fwrite($openssl_config, "commonName=" . $config['spOrganizationDisplayName'] . "\n");
-		        fwrite($openssl_config, "uri=" . $config['entityID'] . "\n");
-		        fwrite($openssl_config, "organizationIdentifier=" . $config['spOrganizationIdentifier'] . "\n");
-		        fwrite($openssl_config, "countryName=" . $config['spCountryName'] . "\n");
-		        fwrite($openssl_config, "localityName=" . $config['spLocalityName'] . "\n");
-		        //fwrite($openssl_config, "serialNumber=" . $config['spOrganizationCode'] . "\n");
-
-		        fwrite($openssl_config, "\n[ req_ext ]\n");
-		        fwrite($openssl_config, "basicConstraints=CA:FALSE\n");
-		        fwrite($openssl_config, "keyUsage=critical,digitalSignature,nonRepudiation\n");
-		        fwrite($openssl_config, "certificatePolicies=@agid_policies,@spid_policies\n");
-
-		        fwrite($openssl_config, "\n[ agid_policies ]\n");
-		        fwrite($openssl_config, "policyIdentifier=agidcert\n");
-		        fwrite($openssl_config, "userNotice=@agidcert_notice\n");
-						
-						fwrite($openssl_config, "\n[ agidcert_notice ]\n");
-		        fwrite($openssl_config, "explicitText=\"agIDcert\"\n");
-
-		        fwrite($openssl_config, "\n[ spid_policies ]\n");
-		        switch ($config['spIsPublicAdministration']) {
-		            case true: fwrite($openssl_config, "policyIdentifier = spid-publicsector-SP\n");
-		                break;
-		            case false: fwrite($openssl_config, "policyIdentifier = spid-privatesector-SP\n");
-		                break;
-
-		            default:
-		                echo $colors->getColoredString("Your Organization type is not correctly set. Please retry installation. Found: " . $config['spIsPublicAdministration'] . "\n", "red");
-		                fwrite($openssl_config, "ERROR- Interrupted\n");
-		                fclose($openssl_config);
-		                die();
-		                break;
-		        }
-		        fwrite($openssl_config, "userNotice=@spid_notice\n");
-					
-		        fwrite($openssl_config, "\n[ spid_notice ]\n");
-						if($config['spIsPublicAdministration']) {
-							fwrite($openssl_config, "explicitText=\"cert_SP_Pub\"\n");
-						} else {
-							fwrite($openssl_config, "explicitText=\"cert_SP_Priv\"\n");
-						}
-					
-					echo $colors->getColoredString("OK\n", "green");
-		    } 
-		    shell_exec(
-		            "openssl req -new -x509 -config spid-php-openssl.cnf -days 730 " .
-		            " -keyout " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/spid-sp.pem" .
-		            " -out " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/spid-sp.crt" . 
-		            " -extensions req_ext "
-		    );
-
-		    $dest = $config['installDir'] . "/cert";
-		    $filesystem->mkdir($dest);
-		    $filesystem->mirror(
-		        $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert",
-		        $dest
-		    );
-		}
-	}
+            $dest = $config['installDir'] . "/cert";
+            $filesystem->mkdir($dest);
+            $filesystem->mirror(
+                $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert",
+                $dest
+            );
+        }
+    }
 
         // create CIE certificates
         if($config['addCIE']) {
-		if (file_exists($config['installDir'] . "/cert/cie-sp.crt") && file_exists($config['installDir'] . "/cert/cie-sp.pem")) {
-		    echo $colors->getColoredString("\nSkipping CIE certificates generation", "white");
-		    $dest = $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert";
-		    $filesystem->mkdir($dest);
-		    $filesystem->mirror($config['installDir'] . "/cert", $dest);
-		} else {
-		    $filesystem->mkdir(
-		        $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert"
-		    );
-		    echo $colors->getColoredString("\nConfiguring OpenSSL... ", "white");
-		    if (!file_exists('cie-php-openssl.cnf')) {
-		        $openssl_config = fopen("cie-php-openssl.cnf", "w");
-		        fwrite($openssl_config, "oid_section = cie_oids\n");
+        if (file_exists($config['installDir'] . "/cert/cie-sp.crt") && file_exists($config['installDir'] . "/cert/cie-sp.pem")) {
+            echo $colors->getColoredString("\nSkipping CIE certificates generation", "white");
+            $dest = $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert";
+            $filesystem->mkdir($dest);
+            $filesystem->mirror($config['installDir'] . "/cert", $dest);
+        } else {
+            $filesystem->mkdir(
+                $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert"
+            );
+            echo $colors->getColoredString("\nConfiguring OpenSSL... ", "white");
+            SslCertificateManager::createCieOpenSSLConfig($config, $colors);
+            echo $colors->getColoredString("OK\n", "green");
 
-		        fwrite($openssl_config, "\n[ req ]\n");
-		        fwrite($openssl_config, "default_bits = 3072\n");
-		        fwrite($openssl_config, "default_md = sha256\n");
-		        fwrite($openssl_config, "distinguished_name = dn\n");
-		        fwrite($openssl_config, "encrypt_key = no\n");
-		        fwrite($openssl_config, "prompt = no\n");
-		        fwrite($openssl_config, "req_extensions  = req_ext\n");
+            shell_exec(
+                    "openssl req -new -x509 -config cie-php-openssl.cnf -days 730 " .
+                    " -keyout " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/cie-sp.pem" .
+                    " -out " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/cie-sp.crt" .
+                    " -extensions req_ext "
+            );
 
-		        fwrite($openssl_config, "\n[ cie_oids ]\n");
-		        //fwrite($openssl_config, "organizationIdentifier=2.5.4.97\n");
-		        fwrite($openssl_config, "uri=2.5.4.83\n");
+            $dest = $config['installDir'] . "/cert";
+            $filesystem->mkdir($dest);
+            $filesystem->mirror(
+                $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert",
+                $dest
+            );
+        }
+    }
 
-		        fwrite($openssl_config, "\n[ dn ]\n");
-		        fwrite($openssl_config, "organizationName=" . $config['spOrganizationName'] . "\n");
-		        fwrite($openssl_config, "commonName=" . $config['spOrganizationDisplayName'] . "\n");
-		        fwrite($openssl_config, "uri=" . $config['entityID'] . "\n");
-		        fwrite($openssl_config, "organizationIdentifier=" . $config['spOrganizationIdentifier'] . "\n");
-		        fwrite($openssl_config, "countryName=" . $config['spCountryName'] . "\n");
-		        fwrite($openssl_config, "localityName=" . $config['spLocalityName'] . "\n");
-		        //fwrite($openssl_config, "serialNumber=" . $config['spOrganizationCode'] . "\n");
-
-		        fwrite($openssl_config, "\n[ req_ext ]\n");
-
-		        echo $colors->getColoredString("OK\n", "green");
-		    } 
-		    shell_exec(
-		            "openssl req -new -x509 -config cie-php-openssl.cnf -days 730 " .
-		            " -keyout " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/cie-sp.pem" .
-		            " -out " . $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert/cie-sp.crt" . 
-		            " -extensions req_ext "
-		    );
-
-		    $dest = $config['installDir'] . "/cert";
-		    $filesystem->mkdir($dest);
-		    $filesystem->mirror(
-		        $config['installDir'] . "/vendor/simplesamlphp/simplesamlphp/cert",
-		        $dest
-		    );
-		}
-	}
-	
         //echo $colors->getColoredString("\n\nReady to setup. Press a key to continue or CTRL-C to exit\n", "white");
         //readline();
 
@@ -1557,34 +1454,7 @@ class Setup {
     }
 
     public static function makeCertificate($event) {
-        $colors = new Colors();
-        $days = 730;
-        $params = $event->getArguments();
-
-        if(count($params)>0 && is_numeric($params[0])) {
-            $days = $params[0];
-        }
-
-        if(!file_exists("spid-php-openssl.cnf")) {
-            echo "\nspid-php-openssl.cnf not found\n\n";
-            exit(1);
-        }
-
-        $cmd = "openssl req -new -x509 -config spid-php-openssl.cnf -days " . $days .
-                " -keyout ./spid-sp.pem" .
-                " -out ./spid-sp.crt" . 
-                " -extensions req_ext ";
-
-        echo $colors->getColoredString("\nMaking new certificates... \n\n", "white");
-        echo $colors->getColoredString($cmd, "white");
-
-        shell_exec($cmd);
-        
-        echo $colors->getColoredString("\n\nprivate key and certificate generated:\n", "white");
-        echo $colors->getColoredString("\nspid-sp.pem", "green");
-        echo $colors->getColoredString("\nspid-sp.crt", "green");
-
-        echo $colors->getColoredString("\n\nPlease copy spid-sp.pem and spid-sp.crt into the following paths:\n spid-php/cert\n spid-php/vendor/simplesamlphp/simplesamlphp/cert\n\n", "yellow");
+        SslCertificateManager::makeCertificate($event);
     }
 
     public static function signMetadata($event) {
@@ -1660,19 +1530,7 @@ class Setup {
         if (!empty($config['serviceName'])) {
             $serviceName = $config['serviceName'];
         } else {
-            do {                    
-                echo "Please insert name for service endpoint (" .
-                $colors->getColoredString($_serviceName, "green") . "): ";
-                $serviceName = readline();
-                if ($serviceName == null || $serviceName == "") {
-                    $serviceName = $_serviceName;
-                    break;
-                }
-                $is_valid = preg_match("/^\w{1}[-\w]*$/i", $serviceName);
-                if (!$is_valid)                                
-                    echo "Value '{$serviceName}' not allowed\n";
-
-            } while(!$is_valid);
+            $serviceName = self::getName($colors, $_serviceName);
 
         }
 		
@@ -1705,9 +1563,6 @@ class Setup {
                 $installDir . "]... ", "white");
         $filesystem->remove($installDir . "/vendor");
         echo $colors->getColoredString("OK", "green");
-        //echo $colors->getColoredString("\nRemove cert directory [" . $installDir . "/cert]... ", "white");
-        //shell_exec("rm -Rf " . $installDir . "/cert");
-        //echo $colors->getColoredString("OK", "green");
         echo $colors->getColoredString("\nRemove simplesamlphp service symlink [" .
                 $wwwDir . "/" . $serviceName . "]... ", "white");
         $filesystem->remove($wwwDir . "/" . $serviceName);
@@ -1743,7 +1598,8 @@ class Setup {
         );
     }
 
-    private static function saveProxyConfigurations($config) {
+    private static function saveProxyConfigurations($config)
+    {
         $proxy_config = file_exists("spid-php-proxy.json") ?
             json_decode(file_get_contents("spid-php-proxy.json"), true) : array();
 
@@ -1752,21 +1608,40 @@ class Setup {
         $configProxyClientID = array_keys($config['proxyConfig']['clients'])[0];
         $configProxyClientValue = $config['proxyConfig']['clients'][$configProxyClientID];
         $proxy_config['clients'][$configProxyClientID] = $configProxyClientValue;
-
         if(!array_key_exists('signProxyResponse', $proxy_config)) {
             $proxy_config['signProxyResponse'] = $config['proxyConfig']['signProxyResponse'];
         }
-
         if(!array_key_exists('encryptProxyResponse', $proxy_config)) {
             $proxy_config['encryptProxyResponse'] = $config['proxyConfig']['encryptProxyResponse'];
         }
-
         if(!array_key_exists('tokenExpTime', $proxy_config) || $proxy_config['tokenExpTime']==null) {
             $proxy_config['tokenExpTime'] = 1200; //20 minutes as default
         }
-        
         file_put_contents("spid-php-proxy.json", json_encode($proxy_config));
-
     }
+
+    /**
+     * @param \SPID_PHP\Colors $colors
+     * @param string $_serviceName
+     * @return string
+     */
+    protected static function getName(\SPID_PHP\Colors $colors, string $_serviceName): string
+    {
+        do {
+            echo "Please insert name for service endpoint (" .
+                $colors->getColoredString($_serviceName, "green") . "): ";
+            $serviceName = readline();
+            if ($serviceName == null || $serviceName == "") {
+                $serviceName = $_serviceName;
+                break;
+            }
+            $is_valid = preg_match("/^\w{1}[-\w]*$/i", $serviceName);
+            if (!$is_valid)
+                echo "Value '{$serviceName}' not allowed\n";
+
+        } while (!$is_valid);
+        return $serviceName;
+    }
+
 
 }
